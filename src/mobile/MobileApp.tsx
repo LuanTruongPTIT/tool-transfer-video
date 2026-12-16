@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   BookmarkPlus,
   Check,
   CheckCircle2,
@@ -18,7 +20,12 @@ import {
 } from 'lucide-react';
 import { MobileVideoItem, PairedDeviceInfo } from '../shared/types';
 import appIconUrl from '../shared/appIcon.png';
-import { formatClockTime, formatFileSize } from '../shared/formatters';
+import {
+  DateSortOrder,
+  formatFileSize,
+  formatTimeOnly,
+  groupVideosByDate
+} from '../shared/formatters';
 
 interface SessionResponse {
   authenticated: boolean;
@@ -78,6 +85,7 @@ export const MobileApp: React.FC = () => {
   const [previewCodecError, setPreviewCodecError] = useState(false);
   const [showShortcutGuideModal, setShowShortcutGuideModal] = useState(false);
   const [copiedShortcutName, setCopiedShortcutName] = useState(false);
+  const [sortOrder, setSortOrder] = useState<DateSortOrder>('newest');
 
   const pollUntilRef = useRef<number>(0);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
@@ -492,23 +500,43 @@ export const MobileApp: React.FC = () => {
         {watchedFolderSelected && totalVideosInFolder > 0 && (
           <div className="flex items-center justify-between px-1 pt-1">
             <span className="text-xs font-semibold text-slate-600">Video ({videos.length})</span>
-            <div className="inline-flex rounded-xl bg-slate-200/70 p-0.5 text-xs">
+            <div className="flex items-center gap-1.5">
               <button
-                onClick={() => void handleToggleMobileFilter(true)}
-                className={`px-2.5 py-1 rounded-lg font-medium transition ${
-                  filterRecent24h ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                }`}
+                onClick={() =>
+                  setSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200/80 text-xs font-medium text-slate-600"
               >
-                24h
+                {sortOrder === 'newest' ? (
+                  <>
+                    <ArrowDown className="w-3 h-3" />
+                    Mới nhất
+                  </>
+                ) : (
+                  <>
+                    <ArrowUp className="w-3 h-3" />
+                    Cũ nhất
+                  </>
+                )}
               </button>
-              <button
-                onClick={() => void handleToggleMobileFilter(false)}
-                className={`px-2.5 py-1 rounded-lg font-medium transition ${
-                  !filterRecent24h ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                }`}
-              >
-                Tất cả
-              </button>
+              <div className="inline-flex rounded-xl bg-slate-200/70 p-0.5 text-xs">
+                <button
+                  onClick={() => void handleToggleMobileFilter(true)}
+                  className={`px-2.5 py-1 rounded-lg font-medium transition ${
+                    filterRecent24h ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                  }`}
+                >
+                  24h
+                </button>
+                <button
+                  onClick={() => void handleToggleMobileFilter(false)}
+                  className={`px-2.5 py-1 rounded-lg font-medium transition ${
+                    !filterRecent24h ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                  }`}
+                >
+                  Tất cả
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -534,17 +562,25 @@ export const MobileApp: React.FC = () => {
             )}
           </div>
         ) : (
-          videos.map((video) => (
-            <MobileVideoCard
-              key={video.id}
-              video={video}
-              onPreview={() => {
-                setPreviewCodecError(false);
-                setPreviewVideo(video);
-              }}
-              onDownloadTap={handleDownloadTap}
-              onConfirmPhotos={() => void handleConfirmSavedToPhotos(video.id)}
-            />
+          groupVideosByDate(videos, sortOrder).map((group) => (
+            <div key={group.dateKey} className="space-y-2">
+              <div className="px-1 pt-1 flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                <span>{group.label}</span>
+                <span className="font-normal text-slate-400">{group.items.length} video</span>
+              </div>
+              {group.items.map((video) => (
+                <MobileVideoCard
+                  key={video.id}
+                  video={video}
+                  onPreview={() => {
+                    setPreviewCodecError(false);
+                    setPreviewVideo(video);
+                  }}
+                  onDownloadTap={handleDownloadTap}
+                  onConfirmPhotos={() => void handleConfirmSavedToPhotos(video.id)}
+                />
+              ))}
+            </div>
           ))
         )}
       </main>
@@ -697,7 +733,7 @@ const MobileVideoCard: React.FC<{
             <span>•</span>
             <span>{formatFileSize(video.sizeBytes)}</span>
             <span>•</span>
-            <span>{formatClockTime(video.modifiedAtMs)}</span>
+            <span>{formatTimeOnly(video.modifiedAtMs)}</span>
           </div>
         </div>
 

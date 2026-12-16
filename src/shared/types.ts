@@ -24,6 +24,7 @@ export interface VideoItem {
   sizeBytes: number;
   modifiedAtMs: number;
   detectedAtMs: number;
+  isInitialScan?: boolean;
   status: VideoLifecycleStatus;
   transferredBytes: number;
   transferPercent: number;
@@ -63,6 +64,8 @@ export interface LocalSendState {
   activePushVideoId: string | null;
   lastPushMessage: string | null;
   lastPushError: string | null;
+  lastSuccessVideoId: string | null;
+  lastSuccessAtMs: number | null;
 }
 
 export interface NetworkInterfaceOption {
@@ -121,6 +124,7 @@ export interface AppConfig {
   localSendAutoPush: boolean;
   localSendPin: string;
   icloudShortcutUrl: string | null;
+  sentVideoHistory?: Record<string, number>;
 }
 
 export interface DesktopBridgeApi {

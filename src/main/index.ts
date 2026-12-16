@@ -64,6 +64,10 @@ async function initializeBackend(): Promise<void> {
     pollIntervalMs: 500
   });
   folderWatcher.setFilterRecent24h(cfg.filterRecent24h);
+  folderWatcher.setSentHistory(cfg.sentVideoHistory);
+  folderWatcher.on('sentHistoryChanged', (sentVideoHistory: Record<string, number>) => {
+    configStore.update({ sentVideoHistory });
+  });
 
   authManager = new AuthManager({
     sessionTtlMs: 10 * 60 * 60 * 1000, // 10 hours (1 work shift)
@@ -111,6 +115,7 @@ async function initializeBackend(): Promise<void> {
   if (cfg.watchedFolder) {
     try {
       await folderWatcher.startWatching(cfg.watchedFolder);
+      localSendBridge.markCurrentFolderBaseline();
     } catch {
       configStore.update({ watchedFolder: null });
     }
@@ -155,6 +160,7 @@ function registerIpcHandlers(): void {
     if (!result.canceled && result.filePaths.length > 0) {
       const chosen = result.filePaths[0];
       await folderWatcher.startWatching(chosen);
+      localSendBridge.markCurrentFolderBaseline();
       configStore.update({ watchedFolder: chosen });
     }
     return buildAppState();
@@ -163,6 +169,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('evd:setFolder', async (_evt, folderPath: string) => {
     if (typeof folderPath === 'string' && folderPath.trim()) {
       await folderWatcher.startWatching(folderPath.trim());
+      localSendBridge.markCurrentFolderBaseline();
       configStore.update({ watchedFolder: folderPath.trim() });
     }
     return buildAppState();

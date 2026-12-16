@@ -17,6 +17,7 @@ import { AuthManager } from '../src/main/authManager';
 import { LanServer } from '../src/main/lanServer';
 import { LocalSendBridge } from '../src/main/localSendBridge';
 import { generateLocalSendTlsIdentity } from '../src/main/localSendCert';
+import { groupVideosByDate } from '../src/shared/formatters';
 import { MobileVideoItem } from '../src/shared/types';
 
 function createValidMp4Buffer(sizeBytes: number): Buffer {
@@ -357,5 +358,125 @@ describe('Cách 2 (LocalSend AirDrop Auto-Push) & Cách 3 (Apple Shortcuts 1-Tap
     };
     expect(afterListData.pendingPhotosCount).toBe(0);
     expect(afterListData.batchShortcutSaveUrl).toBeNull();
+  });
+
+  it('does NOT re-push existing or previously sent videos when reopening the app with Auto-Push enabled', async () => {
+    const mp4A = createValidMp4Buffer(64 * 1024);
+    const mp4B = createValidMp4Buffer(72 * 1024);
+    await fs.promises.writeFile(path.join(tempDir, 'already-sent.mp4'), mp4A);
+    await fs.promises.writeFile(path.join(tempDir, 'unsent-existing.mp4'), mp4B);
+
+    await waitFor(
+      () =>
+        watcher.getSnapshot().videos.length === 2 &&
+        watcher.getSnapshot().videos.every((v) => v.status === 'ready')
+    );
+
+    const peer = await bridge.connectManualIp('127.0.0.1', mockIphonePort);
+    expect(peer).not.toBeNull();
+
+    const sentItem = watcher.getSnapshot().videos.find((v) => v.fileName === 'already-sent.mp4')!;
+    expect(await bridge.pushSingleVideoNow(sentItem.id)).toBe(true);
+    expect(receivedUploads).toHaveLength(1);
+
+    const persistedHistory = watcher.getSentHistory();
+    await watcher.stopWatching();
+    receivedUploads = [];
+
+    // Simulate reopening the app: LocalSendBridge constructed with initialAutoPush=true BEFORE startWatching()
+    const restartedWatcher = new FolderWatcher({ stabilityWindowMs: 80, pollIntervalMs: 30 });
+    restartedWatcher.setFilterRecent24h(false);
+    restartedWatcher.setSentHistory(persistedHistory);
+
+    const senderIdentity = generateLocalSendTlsIdentity();
+    const restartedBridge = new LocalSendBridge(restartedWatcher, server.getMkvRemuxer(), {
+      fingerprint: senderIdentity.fingerprint,
+      privateKeyPem: senderIdentity.privateKeyPem,
+      certificatePem: senderIdentity.certificatePem,
+      initialSelectedPeer: peer,
+      initialAutoPush: true,
+      allowLoopbackForTests: true
+    });
+
+    try {
+      await restartedWatcher.startWatching(tempDir);
+      restartedBridge.markCurrentFolderBaseline();
+
+      await waitFor(
+        () =>
+          restartedWatcher.getSnapshot().videos.length === 2 &&
+          restartedWatcher
+            .getSnapshot()
+            .videos.every((v) => v.status === 'ready' || v.status === 'saved_to_photos')
+      );
+
+      // Give event loop time to make sure NO auto-push is triggered for pre-existing files
+      await new Promise((r) => setTimeout(r, 250));
+      expect(receivedUploads).toHaveLength(0);
+
+      const snapAfterRestart = restartedWatcher.getSnapshot().videos;
+      expect(snapAfterRestart.find((v) => v.fileName === 'already-sent.mp4')?.status).toBe(
+        'saved_to_photos'
+      );
+      expect(snapAfterRestart.find((v) => v.fileName === 'unsent-existing.mp4')?.status).toBe(
+        'ready'
+      );
+
+      // Now drop a genuinely new video after app launch -> Auto-Push sends ONLY this new file!
+      const newMp4 = createValidMp4Buffer(80 * 1024);
+      await fs.promises.writeFile(path.join(tempDir, 'brand-new-clip.mp4'), newMp4);
+
+      await waitFor(() => receivedUploads.length === 1);
+      expect(receivedUploads[0].fileName).toBe('brand-new-clip.mp4');
+    } finally {
+      restartedBridge.stopDiscovery();
+      await restartedWatcher.stopWatching();
+    }
+  });
+
+  it('sorts and groups videos chronologically by modified date even when copied out of order', async () => {
+    watcher.setFilterRecent24h(false);
+    const buf = createValidMp4Buffer(48 * 1024);
+
+    // Write newer file FIRST and older file LAST so filesystem ctime is reversed relative to mtime
+    const pathDec = path.join(tempDir, 'clip-dec.mp4');
+    const pathMar = path.join(tempDir, 'clip-mar.mp4');
+    const pathJun = path.join(tempDir, 'clip-jun.mp4');
+
+    const dateDec = new Date('2026-12-16T09:30:00');
+    const dateJun = new Date('2026-06-03T13:03:00');
+    const dateMar = new Date('2026-03-16T10:13:00');
+
+    await fs.promises.writeFile(pathDec, buf);
+    await fs.promises.utimes(pathDec, dateDec, dateDec);
+
+    await fs.promises.writeFile(pathMar, buf);
+    await fs.promises.utimes(pathMar, dateMar, dateMar);
+
+    await fs.promises.writeFile(pathJun, buf);
+    await fs.promises.utimes(pathJun, dateJun, dateJun);
+
+    await waitFor(
+      () =>
+        watcher.getSnapshot().videos.length === 3 &&
+        watcher.getSnapshot().videos.every((v) => v.status === 'ready')
+    );
+
+    const sortedNames = watcher.getSnapshot().videos.map((v) => v.fileName);
+    expect(sortedNames).toEqual(['clip-dec.mp4', 'clip-jun.mp4', 'clip-mar.mp4']);
+
+    const newestGroups = groupVideosByDate(watcher.getSnapshot().videos, 'newest');
+    expect(newestGroups.map((g) => g.dateKey)).toEqual([
+      '2026-12-16',
+      '2026-06-03',
+      '2026-03-16'
+    ]);
+
+    const oldestGroups = groupVideosByDate(watcher.getSnapshot().videos, 'oldest');
+    expect(oldestGroups.map((g) => g.dateKey)).toEqual([
+      '2026-03-16',
+      '2026-06-03',
+      '2026-12-16'
+    ]);
   });
 });

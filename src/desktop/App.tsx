@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   ExternalLink,
   FileVideo,
@@ -19,10 +21,12 @@ import {
 import { DesktopAppState, VideoItem } from '../shared/types';
 import appIconUrl from '../shared/appIcon.png';
 import {
-  formatClockTime,
+  DateSortOrder,
   formatFileSize,
   formatPinDisplay,
-  formatRemainingDuration
+  formatRemainingDuration,
+  formatTimeOnly,
+  groupVideosByDate
 } from '../shared/formatters';
 
 type ConnectTab = 'airdrop' | 'safari';
@@ -36,23 +40,51 @@ export const App: React.FC = () => {
   const [manualIpInput, setManualIpInput] = useState('');
   const [pinDraft, setPinDraft] = useState('');
   const [shortcutUrlDraft, setShortcutUrlDraft] = useState('');
+  const [sortOrder, setSortOrder] = useState<DateSortOrder>('newest');
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [successToast, setSuccessToast] = useState<{
+    videoId: string;
+    message: string;
+  } | null>(null);
+
+  const seenSuccessAtRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let mounted = true;
     void window.ecomVideoDrop.getState().then((initial) => {
       if (!mounted) return;
+      seenSuccessAtRef.current = initial.localSend.lastSuccessAtMs;
       setState(initial);
       setPinDraft(initial.localSend.pin ?? '');
       setShortcutUrlDraft(initial.icloudShortcutUrl ?? '');
     });
 
     const unsubscribe = window.ecomVideoDrop.onStateChanged((next) => {
-      if (mounted) setState(next);
+      if (!mounted) return;
+      setState(next);
+
+      if (
+        next.localSend.lastSuccessAtMs &&
+        next.localSend.lastSuccessAtMs !== seenSuccessAtRef.current
+      ) {
+        seenSuccessAtRef.current = next.localSend.lastSuccessAtMs;
+        setSuccessToast({
+          videoId: next.localSend.lastSuccessVideoId ?? '',
+          message: next.localSend.lastPushMessage ?? 'Gửi thành công!'
+        });
+        if (toastTimerRef.current) {
+          clearTimeout(toastTimerRef.current);
+        }
+        toastTimerRef.current = setTimeout(() => {
+          if (mounted) setSuccessToast(null);
+        }, 3200);
+      }
     });
 
     return () => {
       mounted = false;
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       unsubscribe();
     };
   }, []);
@@ -67,6 +99,7 @@ export const App: React.FC = () => {
   }
 
   const { pairing, localSend, videos, watchedFolder, filterRecent24h, hiddenOlderCount } = state;
+  const dateGroups = groupVideosByDate(videos, sortOrder);
 
   // Avoid showing duplicate error in sidebar if a video row already displays it
   const isErrorShownOnVideoRow =
@@ -497,27 +530,49 @@ export const App: React.FC = () => {
                 )}
               </div>
 
-              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
+              <div className="flex items-center gap-2">
                 <button
-                  onClick={() => void handleToggleFilter(true)}
-                  className={`px-2.5 py-1 rounded-md font-medium transition ${
-                    filterRecent24h
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
+                  onClick={() =>
+                    setSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition"
+                  title="Đổi thứ tự sắp xếp theo ngày"
                 >
-                  24h
+                  {sortOrder === 'newest' ? (
+                    <>
+                      <ArrowDown className="w-3.5 h-3.5 text-slate-500" />
+                      Mới nhất
+                    </>
+                  ) : (
+                    <>
+                      <ArrowUp className="w-3.5 h-3.5 text-slate-500" />
+                      Cũ nhất
+                    </>
+                  )}
                 </button>
-                <button
-                  onClick={() => void handleToggleFilter(false)}
-                  className={`px-2.5 py-1 rounded-md font-medium transition ${
-                    !filterRecent24h
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  Tất cả
-                </button>
+
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
+                  <button
+                    onClick={() => void handleToggleFilter(true)}
+                    className={`px-2.5 py-1 rounded-md font-medium transition ${
+                      filterRecent24h
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    24h
+                  </button>
+                  <button
+                    onClick={() => void handleToggleFilter(false)}
+                    className={`px-2.5 py-1 rounded-md font-medium transition ${
+                      !filterRecent24h
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    Tất cả
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -552,14 +607,25 @@ export const App: React.FC = () => {
                 )}
               </div>
             ) : (
-              <div className="divide-y divide-slate-100 overflow-y-auto max-h-[520px]">
-                {videos.map((video) => (
-                  <VideoRow
-                    key={video.id}
-                    video={video}
-                    isPushingThis={localSend.activePushVideoId === video.id}
-                    onPushViaLocalSend={() => void handlePushVideo(video.id)}
-                  />
+              <div className="overflow-y-auto max-h-[520px]">
+                {dateGroups.map((group) => (
+                  <div key={group.dateKey}>
+                    <div className="sticky top-0 z-10 px-5 py-1.5 bg-slate-50/95 backdrop-blur-sm border-y border-slate-100 flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                      <span>{group.label}</span>
+                      <span className="font-normal text-slate-400">{group.items.length} video</span>
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {group.items.map((video) => (
+                        <VideoRow
+                          key={video.id}
+                          video={video}
+                          isPushingThis={localSend.activePushVideoId === video.id}
+                          justSucceeded={successToast?.videoId === video.id}
+                          onPushViaLocalSend={() => void handlePushVideo(video.id)}
+                        />
+                      ))}
+                    </div>
+                  </div>
                 ))}
               </div>
             )}
@@ -728,6 +794,14 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Floating Success Toast */}
+      {successToast && (
+        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-lg border border-slate-800 flex items-center gap-2.5 text-xs font-medium">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{successToast.message}</span>
+        </div>
+      )}
     </div>
   );
 };
@@ -735,8 +809,9 @@ export const App: React.FC = () => {
 const VideoRow: React.FC<{
   video: VideoItem;
   isPushingThis: boolean;
+  justSucceeded: boolean;
   onPushViaLocalSend: () => void;
-}> = ({ video, isPushingThis, onPushViaLocalSend }) => {
+}> = ({ video, isPushingThis, justSucceeded, onPushViaLocalSend }) => {
   const isWaiting = video.status === 'waiting_complete';
   const isInvalid = video.status === 'invalid';
   const isTransferring = video.status === 'transferring' || isPushingThis;
@@ -758,7 +833,7 @@ const VideoRow: React.FC<{
           <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5">
             <span>{formatFileSize(video.sizeBytes)}</span>
             <span>•</span>
-            <span>{formatClockTime(video.modifiedAtMs)}</span>
+            <span>{formatTimeOnly(video.modifiedAtMs)}</span>
             {video.needsIosRemux && (
               <>
                 <span>•</span>
@@ -767,16 +842,16 @@ const VideoRow: React.FC<{
             )}
           </div>
 
-          {video.status === 'transferring' && (
-            <div className="mt-2 w-full max-w-xs flex items-center gap-2">
-              <div className="h-1.5 flex-1 bg-slate-100 rounded-full overflow-hidden">
+          {isTransferring && (
+            <div className="mt-2 w-full max-w-xs flex items-center gap-2.5">
+              <div className="h-2 flex-1 bg-slate-100 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-emerald-500 transition-all duration-150"
-                  style={{ width: `${video.transferPercent}%` }}
+                  className="h-full bg-emerald-500 rounded-full transition-all duration-200 ease-out"
+                  style={{ width: `${Math.max(8, video.transferPercent)}%` }}
                 />
               </div>
-              <span className="text-[11px] font-medium text-emerald-700">
-                {video.transferPercent}%
+              <span className="text-[11px] font-semibold text-emerald-700 tabular-nums w-9 text-right">
+                {Math.max(8, video.transferPercent)}%
               </span>
             </div>
           )}
@@ -797,11 +872,19 @@ const VideoRow: React.FC<{
 
         {isInvalid && <span className="text-xs text-rose-600 font-medium">File lỗi</span>}
 
-        {isSaved && !isTransferring && (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            Đã lưu
+        {justSucceeded && !isTransferring ? (
+          <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+            Gửi thành công!
           </span>
+        ) : (
+          isSaved &&
+          !isTransferring && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Đã lưu
+            </span>
+          )
         )}
 
         {isSafari && !isTransferring && (
@@ -814,7 +897,7 @@ const VideoRow: React.FC<{
           <button
             onClick={onPushViaLocalSend}
             disabled={isTransferring}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition disabled:opacity-60 ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition disabled:opacity-70 ${
               isSaved
                 ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 : 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm'
@@ -823,7 +906,7 @@ const VideoRow: React.FC<{
             {isTransferring ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Đang gửi
+                <span>{Math.max(8, video.transferPercent)}%</span>
               </>
             ) : (
               <>

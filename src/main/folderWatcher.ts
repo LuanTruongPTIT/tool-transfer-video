@@ -35,6 +35,7 @@ interface InternalVideoRecord {
   modifiedAtMs: number;
   createdOrChangedAtMs: number;
   detectedAtMs: number;
+  isInitialScan: boolean;
   status: VideoLifecycleStatus;
   transferredBytes: number;
   transferPercent: number;
@@ -66,6 +67,7 @@ export class FolderWatcher extends EventEmitter {
   private recordsByPath = new Map<string, InternalVideoRecord>();
   private recordsById = new Map<string, InternalVideoRecord>();
   private activeTempFiles = new Set<string>();
+  private sentHistory = new Map<string, number>();
 
   constructor(options: FolderWatcherOptions = {}) {
     super();
@@ -73,6 +75,43 @@ export class FolderWatcher extends EventEmitter {
     this.pollIntervalMs = options.pollIntervalMs ?? 500;
     this.maxInvalidWaitMs = options.maxInvalidWaitMs ?? 15000;
     this.idSalt = crypto.randomBytes(16).toString('hex');
+  }
+
+  public setSentHistory(history: Record<string, number> | undefined): void {
+    this.sentHistory.clear();
+    if (!history) return;
+    for (const [k, ts] of Object.entries(history)) {
+      if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+        this.sentHistory.set(k, ts);
+      }
+    }
+  }
+
+  public getSentHistory(): Record<string, number> {
+    const entries = Array.from(this.sentHistory.entries()).sort((a, b) => b[1] - a[1]);
+    return Object.fromEntries(entries.slice(0, 500));
+  }
+
+  private buildSentHistoryKey(fullPath: string, sizeBytes: number, modifiedAtMs: number): string {
+    return `${fullPath}|${sizeBytes}|${Math.floor(modifiedAtMs)}`;
+  }
+
+  private applyReadyOrRestoredSentState(record: InternalVideoRecord): void {
+    const sentAt = this.sentHistory.get(
+      this.buildSentHistoryKey(record.fullPath, record.sizeBytes, record.modifiedAtMs)
+    );
+    if (sentAt) {
+      record.status = 'saved_to_photos';
+      record.transferredBytes = record.sizeBytes;
+      record.transferPercent = 100;
+      record.savedToPhotosAtMs = sentAt;
+      record.downloadedAtMs = sentAt;
+      record.downloadCount = Math.max(1, record.downloadCount);
+      record.errorMessage = undefined;
+    } else {
+      record.status = 'ready';
+      record.errorMessage = undefined;
+    }
   }
 
   public getWatchedFolder(): string | null {
@@ -220,6 +259,8 @@ export class FolderWatcher extends EventEmitter {
         existing.sizeBytes = lstat.size;
         existing.modifiedAtMs = lstat.mtimeMs;
         existing.createdOrChangedAtMs = Math.max(lstat.mtimeMs, lstat.ctimeMs);
+        existing.detectedAtMs = now;
+        existing.isInitialScan = false;
         existing.lastObservedSize = lstat.size;
         existing.lastObservedMtimeMs = lstat.mtimeMs;
         existing.stableSinceMs = now;
@@ -247,6 +288,7 @@ export class FolderWatcher extends EventEmitter {
       modifiedAtMs: lstat.mtimeMs,
       createdOrChangedAtMs,
       detectedAtMs: now,
+      isInitialScan,
       status: 'waiting_complete',
       transferredBytes: 0,
       transferPercent: 0,
@@ -267,7 +309,7 @@ export class FolderWatcher extends EventEmitter {
       if (!hasTemp) {
         const probe = await probeVideoHeaderReadOnly(fullPath, ext);
         if (probe.state === 'valid') {
-          record.status = 'ready';
+          this.applyReadyOrRestoredSentState(record);
         } else if (probe.state === 'invalid') {
           record.status = 'invalid';
           record.errorMessage = probe.reason;
@@ -385,8 +427,7 @@ export class FolderWatcher extends EventEmitter {
 
         const probe = await probeVideoHeaderReadOnly(record.fullPath, record.extension);
         if (probe.state === 'valid') {
-          record.status = 'ready';
-          record.errorMessage = undefined;
+          this.applyReadyOrRestoredSentState(record);
           anyChanged = true;
         } else if (probe.state === 'locked') {
           record.stableSinceMs = now;
@@ -424,6 +465,7 @@ export class FolderWatcher extends EventEmitter {
       sizeBytes: rec.sizeBytes,
       modifiedAtMs: rec.modifiedAtMs,
       detectedAtMs: rec.detectedAtMs,
+      isInitialScan: rec.isInitialScan,
       status: rec.status,
       transferredBytes: rec.transferredBytes,
       transferPercent: rec.transferPercent,
@@ -441,9 +483,13 @@ export class FolderWatcher extends EventEmitter {
     activeBrowserDownloadsCount: number;
   } {
     const allRecords = Array.from(this.recordsByPath.values()).sort((a, b) => {
-      const timeA = Math.max(a.createdOrChangedAtMs, a.modifiedAtMs);
-      const timeB = Math.max(b.createdOrChangedAtMs, b.modifiedAtMs);
-      return timeB - timeA;
+      if (b.modifiedAtMs !== a.modifiedAtMs) {
+        return b.modifiedAtMs - a.modifiedAtMs;
+      }
+      if (b.detectedAtMs !== a.detectedAtMs) {
+        return b.detectedAtMs - a.detectedAtMs;
+      }
+      return b.fileName.localeCompare(a.fileName);
     });
 
     const totalVideosInFolder = allRecords.length;
@@ -451,7 +497,7 @@ export class FolderWatcher extends EventEmitter {
 
     const filtered = this.filterRecent24h
       ? allRecords.filter(
-          (r) => Math.max(r.createdOrChangedAtMs, r.modifiedAtMs) >= cutoff
+          (r) => r.modifiedAtMs >= cutoff || (!r.isInitialScan && r.detectedAtMs >= cutoff)
         )
       : allRecords;
 
@@ -559,6 +605,17 @@ export class FolderWatcher extends EventEmitter {
     rec.transferredBytes = rec.sizeBytes;
     rec.savedToPhotosAtMs = now;
     rec.errorMessage = undefined;
+
+    const sentKey = this.buildSentHistoryKey(rec.fullPath, rec.sizeBytes, rec.modifiedAtMs);
+    this.sentHistory.set(sentKey, now);
+    if (this.sentHistory.size > 600) {
+      const keep = Array.from(this.sentHistory.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 500);
+      this.sentHistory = new Map(keep);
+    }
+    this.emit('sentHistoryChanged', this.getSentHistory());
+
     this.emitChange();
     return true;
   }

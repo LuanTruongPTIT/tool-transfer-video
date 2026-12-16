@@ -28,6 +28,7 @@ export interface LocalSendBridgeOptions {
   initialAutoPush?: boolean;
   initialPin?: string;
   allowLoopbackForTests?: boolean;
+  minVisualProgressMs?: number;
 }
 
 interface LocalSendDeviceDto {
@@ -49,6 +50,7 @@ export class LocalSendBridge extends EventEmitter {
   private readonly fingerprint: string;
   private readonly senderAlias: string;
   private readonly allowLoopbackForTests: boolean;
+  private readonly minVisualProgressMs: number;
   private readonly insecureTlsAgent: https.Agent;
 
   private udpSocket: dgram.Socket | null = null;
@@ -65,6 +67,8 @@ export class LocalSendBridge extends EventEmitter {
   private activePushVideoId: string | null = null;
   private lastPushMessage: string | null = null;
   private lastPushError: string | null = null;
+  private lastSuccessVideoId: string | null = null;
+  private lastSuccessAtMs: number | null = null;
 
   private pushQueue: string[] = [];
   private processingQueue = false;
@@ -99,6 +103,8 @@ export class LocalSendBridge extends EventEmitter {
     const hostLabel = os.hostname().split('.')[0] || 'PC';
     this.senderAlias = options.alias ?? `Ecom Video Drop (${hostLabel})`;
     this.allowLoopbackForTests = options.allowLoopbackForTests ?? false;
+    this.minVisualProgressMs =
+      options.minVisualProgressMs ?? (this.allowLoopbackForTests ? 0 : 1100);
 
     // LocalSend v2.1+ enforces Mutual TLS (mTLS): client MUST present a valid self-signed RSA-2048 X.509 certificate!
     this.insecureTlsAgent = new https.Agent({
@@ -153,7 +159,9 @@ export class LocalSendBridge extends EventEmitter {
       scanning: this.scanning,
       activePushVideoId: this.activePushVideoId,
       lastPushMessage: this.lastPushMessage,
-      lastPushError: this.lastPushError
+      lastPushError: this.lastPushError,
+      lastSuccessVideoId: this.lastSuccessVideoId,
+      lastSuccessAtMs: this.lastSuccessAtMs
     };
   }
 
@@ -468,6 +476,10 @@ export class LocalSendBridge extends EventEmitter {
     this.emit('change');
   }
 
+  public markCurrentFolderBaseline(): void {
+    this.autoPushSinceMs = Date.now();
+  }
+
   public setPin(pin: string): void {
     this.pin = pin.trim();
     this.emit('change');
@@ -479,6 +491,7 @@ export class LocalSendBridge extends EventEmitter {
     const snap = this.folderWatcher.getSnapshot();
     for (const v of snap.videos) {
       if (
+        !v.isInitialScan &&
         v.status === 'ready' &&
         v.detectedAtMs >= this.autoPushSinceMs &&
         !this.autoQueuedVideoIds.has(v.id)
@@ -527,10 +540,15 @@ export class LocalSendBridge extends EventEmitter {
     }
 
     const { item, fullPath } = resolved;
+    const startedAtMs = Date.now();
     this.activePushVideoId = videoId;
     this.lastPushError = null;
-    this.lastPushMessage = `Đang chuẩn bị bắn "${item.fileName}" sang ${peer.alias}...`;
-    this.folderWatcher.markTransferProgress(videoId, 0, item.sizeBytes);
+    this.lastPushMessage = `Đang gửi "${item.fileName}" sang ${peer.alias}...`;
+    this.folderWatcher.markTransferProgress(
+      videoId,
+      Math.max(1, Math.round(item.sizeBytes * 0.1)),
+      item.sizeBytes
+    );
     this.emit('change');
 
     try {
@@ -570,27 +588,53 @@ export class LocalSendBridge extends EventEmitter {
         return false;
       }
 
-      if (prepareResult.alreadyDone || !prepareResult.sessionId || !prepareResult.fileToken) {
-        this.folderWatcher.markSavedToPhotos(videoId);
-        this.lastPushMessage = `Đã gửi xong "${serveFileName}" sang Ảnh trên ${peer.alias}!`;
-        return true;
+      this.folderWatcher.markTransferProgress(
+        videoId,
+        Math.round(item.sizeBytes * 0.28),
+        item.sizeBytes
+      );
+
+      if (!prepareResult.alreadyDone && prepareResult.sessionId && prepareResult.fileToken) {
+        // Phase 2: Stream binary file to POST /api/localsend/v2/upload
+        this.lastPushMessage = `Đang gửi "${serveFileName}" sang ${peer.alias}...`;
+        this.emit('change');
+
+        await this.streamFileToLocalSend(peer, {
+          videoId,
+          originalSizeBytes: item.sizeBytes,
+          servePath,
+          totalSize,
+          sessionId: prepareResult.sessionId,
+          fileToken: prepareResult.fileToken
+        });
       }
 
-      // Phase 2: Stream binary file to POST /api/localsend/v2/upload
-      this.lastPushMessage = `Đang bắn "${serveFileName}" sang ${peer.alias}...`;
-      this.emit('change');
-
-      await this.streamFileToLocalSend(peer, {
-        videoId,
-        originalSizeBytes: item.sizeBytes,
-        servePath,
-        totalSize,
-        sessionId: prepareResult.sessionId,
-        fileToken: prepareResult.fileToken
-      });
+      // Smoothly animate remaining progress bar steps when Wi-Fi LAN finishes instantaneously
+      const remainingMs = this.minVisualProgressMs - (Date.now() - startedAtMs);
+      if (remainingMs > 80) {
+        const currentPercent =
+          this.folderWatcher.getSnapshot().videos.find((v) => v.id === videoId)?.transferPercent ??
+          28;
+        const milestones = [52, 76, 94, 99].filter((p) => p > currentPercent);
+        if (milestones.length > 0) {
+          const stepDelayMs = Math.max(120, Math.round(remainingMs / milestones.length));
+          for (const pct of milestones) {
+            this.folderWatcher.markTransferProgress(
+              videoId,
+              Math.round((pct / 100) * item.sizeBytes),
+              item.sizeBytes
+            );
+            await new Promise((r) => setTimeout(r, stepDelayMs));
+          }
+        } else {
+          await new Promise((r) => setTimeout(r, remainingMs));
+        }
+      }
 
       this.folderWatcher.markSavedToPhotos(videoId);
-      this.lastPushMessage = `Đã bắn "${serveFileName}" thẳng vào Ảnh trên ${peer.alias}!`;
+      this.lastSuccessVideoId = videoId;
+      this.lastSuccessAtMs = Date.now();
+      this.lastPushMessage = `Đã gửi thành công "${serveFileName}" sang ${peer.alias}!`;
       this.lastPushError = null;
       return true;
     } catch (err: unknown) {

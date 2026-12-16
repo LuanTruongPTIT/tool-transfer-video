@@ -9,11 +9,11 @@
 Truy cập trang **[Tải bản mới nhất tại GitHub Releases](https://github.com/LuanTruongPTIT/tool-transfer-video/releases/latest)** để tải bộ cài đặt có sẵn biểu tượng ngoài màn hình:
 
 - **Windows 10 / 11 (64-bit):**
-  - Tải **`Ecom-Video-Drop-Setup-1.0.0.exe`** &rarr; bấm đúp để cài đặt (không cần quyền Admin), tự động tạo biểu tượng **Ecom Video Drop** ngoài màn hình **Desktop** và trong **Start Menu**.
-  - *(Hoặc tải `Ecom-Video-Drop-Portable-1.0.0.exe` nếu muốn bản chạy ngay 1 file không cần cài).*
+  - Tải **`Ecom-Video-Drop-1.0.1-win-x64.zip`** &rarr; giải nén thư mục ra máy và mở **`Ecom Video Drop.exe`** (chuột phải chọn *Pin to taskbar* hoặc *Send to &rarr; Desktop (create shortcut)* để gắn biểu tượng ra màn hình, không xóa các tệp `.dll` bên cạnh).
+  - *(Nếu có bản `Ecom-Video-Drop-Setup-*.exe`, bấm đúp cài đặt tự động ra màn hình Desktop không cần quyền Admin).*
   - **Lưu ý lần đầu mở trên Windows:** Khi hiện bảng xanh *Windows protected your PC*, bấm **More info (Thêm thông tin)** &rarr; chọn **Run anyway (Vẫn chạy)**.
 - **macOS (Apple Silicon M1/M2/M3/M4 & Intel):**
-  - Tải **`Ecom-Video-Drop-1.0.0-mac-arm64.dmg`** (chip dòng M) hoặc **`x64.dmg`** (chip Intel) &rarr; mở lên và kéo biểu tượng vào thư mục `Applications`.
+  - Tải **`Ecom-Video-Drop-1.0.1-mac-arm64.dmg`** (chip dòng M) hoặc **`x64.dmg`** (chip Intel) &rarr; mở lên và kéo biểu tượng vào thư mục `Applications`.
   - **Lưu ý lần đầu mở trên macOS:** Giữ `Control` + Click chuột phải vào ứng dụng trong `Applications` &rarr; chọn **Open (Mở)**.
 
 ---

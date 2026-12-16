@@ -30,7 +30,8 @@ export class ConfigStore {
           localSendSelectedPeer: null,
           localSendAutoPush: false,
           localSendPin: '',
-          icloudShortcutUrl: null
+          icloudShortcutUrl: null,
+          sentVideoHistory: {}
         };
         this.persist(initial);
         return initial;
@@ -82,7 +83,8 @@ export class ConfigStore {
           typeof parsed.icloudShortcutUrl === 'string' &&
           parsed.icloudShortcutUrl.trim().startsWith('https://www.icloud.com/shortcuts/')
             ? parsed.icloudShortcutUrl.trim()
-            : null
+            : null,
+        sentVideoHistory: this.sanitizeSentHistory(parsed.sentVideoHistory)
       };
 
       if (!hasValidCert) {
@@ -102,9 +104,20 @@ export class ConfigStore {
         localSendSelectedPeer: null,
         localSendAutoPush: false,
         localSendPin: '',
-        icloudShortcutUrl: null
+        icloudShortcutUrl: null,
+        sentVideoHistory: {}
       };
     }
+  }
+
+  private sanitizeSentHistory(raw: unknown): Record<string, number> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const entries = Object.entries(raw as Record<string, unknown>).filter(
+      ([k, v]) => k.length > 0 && typeof v === 'number' && Number.isFinite(v) && v > 0
+    ) as Array<[string, number]>;
+    // Keep at most latest 500 records so settings.json stays lightweight
+    entries.sort((a, b) => b[1] - a[1]);
+    return Object.fromEntries(entries.slice(0, 500));
   }
 
   private sanitizePeer(raw: unknown): LocalSendPeer | null {
